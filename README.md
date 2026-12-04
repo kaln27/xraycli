@@ -137,6 +137,7 @@ Nodes / subscription
 
 Config
   xraycli port                    # print local proxy ports
+  xraycli port [--socks-port N] [--http-port N]   # change local proxy ports
   xraycli core [show|xray|sing-box]   # show / switch the proxy core
   xraycli config [show|path|edit|regen]
   xraycli version
@@ -148,6 +149,18 @@ App integration
 Maintenance
   xraycli uninstall [-y] [--keep-config] [--disable-linger]
 ```
+
+### Change local proxy ports
+
+```bash
+xraycli port --socks-port 1080 --http-port 8080
+xraycli port --http-port 8888
+```
+
+Use one or both options with distinct, available ports from 1 to 65535. The
+command saves the ports and restarts the proxy if it is running. Run `xraycli port`
+to see the current addresses. If you use the app integration, rerun
+`xraycli claude` or `xraycli codex` after changing the HTTP port.
 
 ### Point programs at the proxy
 

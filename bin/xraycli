@@ -230,7 +230,9 @@ sm_start() {
   is_running && { warn "already running (pid $(cat "$PID_FILE" 2>/dev/null))"; return 0; }
   ensure_installed
   mkdir -p "$STATE_DIR"; rm -f "$SUPERVISOR_PID"
-  setsid "$BIN_SELF" __supervise >>"$STATE_DIR/error.log" 2>&1 < /dev/null &
+  local detach=nohup
+  have setsid && detach=setsid
+  "$detach" "$BIN_SELF" __supervise >>"$STATE_DIR/error.log" 2>&1 < /dev/null &
   local i
   for (( i=0; i<10; i++ )); do sm_running && break; sleep 0.3; done
   sleep 0.4
@@ -276,6 +278,14 @@ restart_if_running() { if is_running; then cmd_restart; fi; }
 cmd_regen() {
   load_env
   mkdir -p "$CONFIG_DIR" "$STATE_DIR"
+  render_config "$CONFIG_FILE" || return
+  if [ -x "$CORE_BIN" ]; then
+    core_check "$CONFIG_FILE" \
+      || warn "generated config did not pass '$CORE' validation (active node may be malformed)"
+  fi
+}
+
+render_config() {  # <config-path>
   # Resolve the active node's proxy outbound for the CURRENT core.
   local proxy_ob=""
   if [ -f "$ACTIVE_DESC" ]; then
@@ -283,17 +293,13 @@ cmd_regen() {
   elif [ "$CORE" = xray ] && [ -f "$ACTIVE_OUTBOUND" ]; then
     proxy_ob="$(cat "$ACTIVE_OUTBOUND")"   # legacy pre-descriptor node (xray only)
   fi
-  if [ "$CORE" = sing-box ]; then regen_singbox "$proxy_ob"; else regen_xray "$proxy_ob"; fi
-  if [ -x "$CORE_BIN" ]; then
-    core_check "$CONFIG_FILE" \
-      || warn "generated config did not pass '$CORE' validation (active node may be malformed)"
-  fi
+  if [ "$CORE" = sing-box ]; then regen_singbox "$proxy_ob"; else regen_xray "$proxy_ob"; fi > "$1"
 }
 
 regen_xray() {  # <proxy-outbound-json|"">
   local proxy_ob="${1:-}"
   [ -n "$proxy_ob" ] || proxy_ob='{ "tag": "proxy", "protocol": "freedom", "settings": {} }'
-  cat > "$CONFIG_FILE" <<EOF
+  cat <<EOF
 {
   "log": {
     "loglevel": "warning",
@@ -335,7 +341,7 @@ EOF
 regen_singbox() {  # <proxy-outbound-json|"">
   local proxy_ob="${1:-}"
   [ -n "$proxy_ob" ] || proxy_ob='{ "type": "direct", "tag": "proxy" }'
-  cat > "$CONFIG_FILE" <<EOF
+  cat <<EOF
 {
   "log": { "level": "warn", "output": "$STATE_DIR/error.log", "timestamp": true },
   "inbounds": [
@@ -491,7 +497,67 @@ cmd_test() {
 # --------------------------------------------------------------------------- #
 #  Commands: config / ports                                                   #
 # --------------------------------------------------------------------------- #
+parse_proxy_port() {
+  local port="$1"
+  [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 1
+  port=$((10#$port))
+  (( port >= 1 && port <= 65535 )) || return 1
+  printf '%s\n' "$port"
+}
+
+save_proxy_ports() (
+  umask 077
+  mkdir -p "$CONFIG_DIR" "$STATE_DIR" || die "could not create config or state directory"
+  local work="$CONFIG_DIR/.port-update"
+  mkdir "$work" || die "could not lock proxy ports for update: $work"
+  trap 'rm -f "$work/env" "$work/previous-env" "$work/config.json"; rmdir "$work"' EXIT
+  trap 'exit 1' HUP INT TERM
+
+  load_env
+  SOCKS_PORT="$(parse_proxy_port "${1:-$SOCKS_PORT}")" || die "invalid saved SOCKS port — pass --socks-port N"
+  HTTP_PORT="$(parse_proxy_port "${2:-$HTTP_PORT}")" || die "invalid saved HTTP port — pass --http-port N"
+  [ "$SOCKS_PORT" != "$HTTP_PORT" ] || die "SOCKS and HTTP ports must be different"
+  render_config "$work/config.json" || die "could not generate proxy config"
+  if [ -x "$CORE_BIN" ]; then
+    core_check "$work/config.json" || die "generated config did not pass '$CORE' validation"
+  fi
+
+  [ ! -d "$ENV_FILE" ] && [ ! -d "$CONFIG_FILE" ] || die "config paths must be files"
+  if [ -f "$ENV_FILE" ]; then
+    cp -p "$ENV_FILE" "$work/previous-env" || die "could not back up $ENV_FILE"
+    awk '!/^[[:space:]]*(export[[:space:]]+)?XRAYCLI_(SOCKS|HTTP)_PORT=/' "$work/previous-env" > "$work/env" \
+      || die "could not read $ENV_FILE"
+  fi
+  printf 'XRAYCLI_SOCKS_PORT="%s"\nXRAYCLI_HTTP_PORT="%s"\n' "$SOCKS_PORT" "$HTTP_PORT" >> "$work/env" \
+    || die "could not save proxy ports"
+  mv -f "$work/env" "$ENV_FILE" || die "could not replace $ENV_FILE"
+  if ! mv -f "$work/config.json" "$CONFIG_FILE"; then
+    if [ -f "$work/previous-env" ]; then
+      mv -f "$work/previous-env" "$ENV_FILE" || die "could not restore $ENV_FILE"
+    else
+      rm -f "$ENV_FILE" || die "could not remove $ENV_FILE"
+    fi
+    die "could not replace $CONFIG_FILE"
+  fi
+  restart_if_running
+)
+
 cmd_port() {
+  local usage='usage: xraycli port [--socks-port N] [--http-port N]'
+  local socks="" http="" port
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -h|--help) printf '%s\n' "$usage"; return ;;
+      --socks-port|--http-port)
+        port="$(parse_proxy_port "${2:-}")" || die "$1 requires a port from 1 to 65535"
+        if [ "$1" = --socks-port ]; then socks="$port"; else http="$port"; fi
+        shift 2 ;;
+      *) die "$usage" ;;
+    esac
+  done
+  if [ -n "$socks$http" ]; then
+    save_proxy_ports "$socks" "$http" || return
+  fi
   load_env
   printf 'socks  %s:%s\n' "$LISTEN" "$SOCKS_PORT"
   printf 'http   %s:%s\n' "$LISTEN" "$HTTP_PORT"
@@ -1545,6 +1611,7 @@ ${c_bld}Nodes / subscription${c_rst}  ${c_dim}(auto-detects base64 & Clash; skip
 
 ${c_bld}Config${c_rst}
   port                  print the local proxy ports
+  port [--socks-port N] [--http-port N]   change local proxy ports
   core [show|xray|sing-box]   show / switch the proxy core (sing-box adds hy2+obfs)
   config [show|path|edit|regen]   view / edit / rebuild config.json
   version               print xraycli + core versions

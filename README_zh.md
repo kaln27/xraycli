@@ -227,6 +227,16 @@ xraycli log         # 跟随日志（error / access 也可：xraycli log error�
 xraycli port        # 打印本地代理端口
 ```
 
+安装后可以用以下命令单独或同时修改 SOCKS 和 HTTP 端口。
+
+```bash
+xraycli port --socks-port 1080 --http-port 8080
+xraycli port --http-port 8888
+```
+
+请选择 `1–65535` 内互不相同的空闲端口。命令会保存配置，并重启正在运行的代理。
+使用了应用集成的话，改完 HTTP 端口后可重新运行 `xraycli claude` 或 `xraycli codex` 更新对应配置。
+
 ### 4. 让程序走代理
 
 `xraycli port` 会打印本地端口（HTTP `127.0.0.1:<http>`、SOCKS5 `127.0.0.1:<socks>`）。
@@ -306,6 +316,7 @@ HTTPS_PROXY=http://127.0.0.1:10809
 
 配置
   xraycli port                # 打印本地代理端口
+  xraycli port [--socks-port N] [--http-port N]   # 修改本地代理端口
   xraycli core [show|xray|sing-box]   # 查看 / 切换代理内核
   xraycli config [show|path|edit|regen]
   xraycli version
